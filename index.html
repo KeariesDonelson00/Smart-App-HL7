@@ -36,6 +36,10 @@
     button:disabled { background: var(--soft); cursor: not-allowed; }
     button:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
     textarea { width: 100%; min-height: 6rem; font: inherit; margin-top: 0.75rem; }
+    fieldset { border: 1px solid var(--line); border-radius: 0.375rem; margin: 0 0 1rem; padding: 0.75rem 1rem; }
+    legend { padding: 0 0.25rem; }
+    fieldset label { display: block; padding: 0.4rem 0; }
+    fieldset input { width: 1.25rem; height: 1.25rem; margin-right: 0.5rem; vertical-align: middle; }
     #share-status { margin-top: 0.5rem; }
     #qr { margin-top: 0.75rem; }
     #qr img, #qr canvas { max-width: 100%; height: auto; }
@@ -94,6 +98,14 @@
       <section aria-labelledby="share-heading">
         <h2 id="share-heading">SMART Health Link</h2>
         <p>Creating a link uploads an encrypted copy of this summary to a public demo server. Anyone with the link or QR code can open it. Use sandbox data only.</p>
+        <fieldset id="share-choices">
+          <legend>Choose what to include. Your name, gender and birth date are always included.</legend>
+          <label><input type="checkbox" value="results" checked> Recent results</label>
+          <label><input type="checkbox" value="problems" checked> Problems</label>
+          <label><input type="checkbox" value="allergies" checked> Allergies</label>
+          <label><input type="checkbox" value="medications" checked> Medications</label>
+          <label><input type="checkbox" value="immunizations" checked> Immunizations</label>
+        </fieldset>
         <p><button id="share" type="button" disabled>Create health link</button></p>
         <p id="share-status" role="status"></p>
         <textarea id="share-link" aria-label="Health link" hidden readonly></textarea>
@@ -116,10 +128,17 @@
     var cameBackFromAuth = params.has("code") || params.has("error") || params.has("state");
     var summary = null;
 
+    document.getElementById("share-choices").addEventListener("change", function () {
+      document.getElementById("share-link").hidden = true;
+      document.getElementById("qr").hidden = true;
+      setText("share-status", "");
+      updateShareButton();
+    });
+
     document.getElementById("share").addEventListener("click", function () {
       var button = this;
       button.disabled = true;
-      createHealthLink(summary).catch(function (error) {
+      createHealthLink(chosenSummary()).catch(function (error) {
         setText("share-status", "Could not create the health link. " + (error.message || ""));
       }).then(function () { button.disabled = false; });
     });
@@ -536,7 +555,27 @@
         medications: rows[3],
         immunizations: rows[4]
       };
-      document.getElementById("share").disabled = false;
+      updateShareButton();
+    }
+
+    // Requests: nothing.
+    // Reads: the ticked boxes under SMART Health Link and the loaded record.
+    // You should see: the button on only when the record loaded and one box is ticked.
+    function updateShareButton() {
+      var ticked = document.querySelectorAll("#share-choices input:checked").length;
+      document.getElementById("share").disabled = !summary || ticked === 0;
+    }
+
+    // Requests: nothing.
+    // Reads: the ticked boxes.
+    // You should see: nothing; it returns the patient plus only the ticked sections,
+    // so unticked data never reaches the encrypted file.
+    function chosenSummary() {
+      var chosen = { patient: summary.patient };
+      document.querySelectorAll("#share-choices input:checked").forEach(function (box) {
+        chosen[box.value] = summary[box.value];
+      });
+      return chosen;
     }
 
     // SMART Health Link: encrypt the IPS, host it on the public SHL demo API,
@@ -607,12 +646,19 @@
     function ipsBundle(data) {
       var patient = data.patient;
       var entries = [entry(patient)];
-      var problems = data.problems.map(entry);
-      var allergies = data.allergies.map(entry);
-      var medications = data.medications.map(entry);
-      var immunizations = data.immunizations.map(entry);
-      var results = data.results.map(entry);
-      entries = entries.concat(problems, allergies, medications, immunizations, results);
+      var sections = [];
+      [
+        ["problems", "Problems", "11450-4"],
+        ["allergies", "Allergies and intolerances", "48765-2"],
+        ["medications", "Medications", "10160-0"],
+        ["immunizations", "Immunizations", "11369-6"],
+        ["results", "Results", "30954-2"]
+      ].forEach(function (info) {
+        if (!data[info[0]]) return; // not chosen, so left out entirely
+        var wrapped = data[info[0]].map(entry);
+        entries = entries.concat(wrapped);
+        sections.push(section(info[1], info[2], wrapped));
+      });
 
       var composition = {
         resourceType: "Composition",
@@ -622,13 +668,7 @@
         date: new Date().toISOString(),
         title: "International Patient Summary",
         author: [{ display: "SMART Patient App" }],
-        section: [
-          section("Problems", "11450-4", problems),
-          section("Allergies and intolerances", "48765-2", allergies),
-          section("Medications", "10160-0", medications),
-          section("Immunizations", "11369-6", immunizations),
-          section("Results", "30954-2", results)
-        ]
+        section: sections
       };
       entries.unshift(entry(composition));
 
@@ -699,4 +739,3 @@
   </script>
 </body>
 </html>
-
