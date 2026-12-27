@@ -36,7 +36,7 @@
     button:disabled { background: var(--soft); cursor: not-allowed; }
     button:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
     textarea { width: 100%; min-height: 6rem; font: inherit; margin-top: 0.75rem; }
-    fieldset { border: 1px solid var(--line); border-radius: 0.375rem; margin: 0 0 1rem; padding: 0.75rem 1rem; }
+    fieldset { border: 1px solid var(--line); border-radius: 0.375rem; margin: 1rem 0; padding: 0.75rem 1rem; }
     legend { padding: 0 0.25rem; }
     fieldset label { display: block; padding: 0.4rem 0; }
     fieldset input { width: 1.25rem; height: 1.25rem; margin-right: 0.5rem; vertical-align: middle; }
@@ -99,7 +99,8 @@
         <h2 id="share-heading">SMART Health Link</h2>
         <p>Creating a link uploads an encrypted copy of this summary to a public demo server. Anyone with the link or QR code can open it. Use sandbox data only.</p>
         <fieldset id="share-choices">
-          <legend>Choose what to include. Your name, gender and birth date are always included.</legend>
+          <legend>Choose what to include</legend>
+          <p>Your name, gender and birth date are always included.</p>
           <label><input type="checkbox" value="results" checked> Recent results</label>
           <label><input type="checkbox" value="problems" checked> Problems</label>
           <label><input type="checkbox" value="allergies" checked> Allergies</label>
@@ -122,7 +123,8 @@
     var SYSTOLIC = "8480-6";
     var DIASTOLIC = "8462-4";
     var HDL = "2085-9";
-    var LDL = "13457-7";
+    var LDL = "13457-7"; // calculated
+    var LDL_DIRECT = "18262-6"; // measured directly
 
     var params = new URLSearchParams(location.search);
     var cameBackFromAuth = params.has("code") || params.has("error") || params.has("state");
@@ -177,10 +179,14 @@
           .catch(function () { showResultsError(); return null; });
         return Promise.all([
           results,
-          loadList(client, "Condition", id, "problems", conditionLine),
-          loadList(client, "AllergyIntolerance", id, "allergies", allergyLine),
-          loadList(client, "MedicationRequest", id, "medications", medicationLine),
-          loadList(client, "Immunization", id, "immunizations", immunizationLine)
+          loadList(client, "Condition", id, "problems", conditionLine,
+            "No problem records were returned. This does not mean you have no health problems."),
+          loadList(client, "AllergyIntolerance", id, "allergies", allergyLine,
+            "No allergy records were returned. This does not mean you have no allergies."),
+          loadList(client, "MedicationRequest", id, "medications", medicationLine,
+            "No medication records were returned. This does not mean you take no medications."),
+          loadList(client, "Immunization", id, "immunizations", immunizationLine,
+            "No immunization records were returned. This does not mean you have had no vaccines.")
         ]).then(function (rows) {
           prepareShare(patient, rows);
         });
@@ -197,7 +203,7 @@
     // Reads: the list of returned resources.
     // You should see: nothing yet. showResults draws the rows.
     function fetchObservations(client, patientId) {
-      var codes = [HEIGHT, BP_PANEL, SYSTOLIC, DIASTOLIC, HDL, LDL]
+      var codes = [HEIGHT, BP_PANEL, SYSTOLIC, DIASTOLIC, HDL, LDL, LDL_DIRECT]
         .map(function (code) { return encodeURIComponent(LOINC + "|" + code); })
         .join(",");
 
@@ -236,14 +242,14 @@
       });
 
       var rows = [
-        ["Height", singleResult(observations, HEIGHT)],
+        ["Height", singleResult(observations, [HEIGHT])],
         ["Blood pressure", bloodPressure(observations)],
-        ["HDL", singleResult(observations, HDL)],
-        ["LDL", singleResult(observations, LDL)]
+        ["HDL", singleResult(observations, [HDL])],
+        ["LDL", singleResult(observations, [LDL, LDL_DIRECT])]
       ];
 
       if (!rows.some(function (row) { return row[1].found; })) {
-        setText("results-status", "This sandbox patient has no matching observations.");
+        setText("results-status", "No matching results were returned for this patient. This does not mean the tests were never done.");
         return [];
       }
 
@@ -264,10 +270,12 @@
     }
 
     // Requests: nothing.
-    // Reads: code and valueQuantity of the newest observation with this code.
+    // Reads: code and valueQuantity of the newest observation with one of these codes.
     // You should see: one value with its unit and date, or "Not recorded".
-    function singleResult(observations, code) {
-      var item = newest(observations.filter(function (o) { return hasCode(o.code, code); }));
+    function singleResult(observations, codes) {
+      var item = newest(observations.filter(function (o) {
+        return codes.some(function (code) { return hasCode(o.code, code); });
+      }));
       if (!item) return { found: false };
       return { found: true, text: withUnit(item.valueQuantity), date: resultDate(item), sources: [item] };
     }
@@ -456,14 +464,15 @@
 
     // Requests: every page of one resource type for the signed-in patient.
     // Reads: the returned resources, skipping ones marked entered in error.
-    // You should see: a list, "None recorded", or a message that it could not load.
-    function loadList(client, type, patientId, listId, label) {
+    // You should see: a list, a note that no records were returned (which is not
+    // the same as having none), or a message that it could not load.
+    function loadList(client, type, patientId, listId, label, emptyText) {
       return client.request(type + "?patient=" + encodeURIComponent(patientId) + "&_count=100", { pageLimit: 0, flat: true })
         .then(function (resources) {
           var items = resources.filter(function (item) {
             return item && item.resourceType === type && !enteredInError(item);
           });
-          fillList(listId, items.map(function (item) { return label(item) || "Unnamed"; }), "None recorded");
+          fillList(listId, items.map(function (item) { return label(item) || "Unnamed"; }), emptyText);
           return items;
         })
         .catch(function () {
@@ -696,7 +705,15 @@
       if (entries.length) {
         section.entry = entries.map(function (item) { return { reference: item.fullUrl }; });
       } else {
-        section.emptyReason = { text: "No information available" };
+        // The recipient must not read an empty section as "none".
+        section.text = {
+          status: "generated",
+          div: '<div xmlns="http://www.w3.org/1999/xhtml">No records were returned for this section. This does not mean there are none.</div>'
+        };
+        section.emptyReason = {
+          coding: [{ system: "http://terminology.hl7.org/CodeSystem/list-empty-reason", code: "unavailable", display: "Unavailable" }],
+          text: "No records were returned. This does not mean there are none."
+        };
       }
       return section;
     }
